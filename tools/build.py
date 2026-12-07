@@ -64,8 +64,18 @@ def _adapt(nf):
     }
 
 def fetch():
-    import json
-    raw = urllib.request.urlopen(urllib.request.Request(WFS_URL, headers=HDRS), timeout=120).read()
+    import json, time
+    # 5 tries a minute apart: a network blip on the runner („Network is unreachable“, 07.12.2026)
+    # must not fail the run; a real outage still does after ~4 min (owner 08.12)
+    for attempt in range(5):
+        try:
+            raw = urllib.request.urlopen(urllib.request.Request(WFS_URL, headers=HDRS), timeout=120).read()
+            break
+        except Exception as e:
+            if attempt == 4:
+                raise
+            print("  fetch failed (%s), trying again in a minute" % e, flush=True)
+            time.sleep(60)
     src = json.loads(raw.decode("utf-8", "replace"))
     feats = src.get("features") or []
     out = [a for a in (_adapt(nf) for nf in feats) if a]
