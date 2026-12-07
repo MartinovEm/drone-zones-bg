@@ -3,7 +3,10 @@
 
 Every watched source is fetched once and its fingerprint compared with tools/rules_sources.json:
 a PDF by its bytes, a page by its main text and the PDF documents it links to (the pages carry
-per-request codes, so a whole-page hash would always differ), lex.bg by its list of amendments.
+per-request codes, so a whole-page hash would always differ). The Protected Areas Act is watched in
+the State Gazette instead (lex.bg refuses GitHub's runners): every law of the National Assembly and
+every Constitutional Court decision in the issues of the last 15 days that names the Act is reported
+as a change; a walk that cannot cover those days is NOT CHECKED (see dv_check).
 A changed fingerprint or a dead link (404 / 410) fails the run, so GitHub e-mails the repository
 owner; the log names what changed. A source that does not answer (network error, 5xx), refuses
 (e.g. lex.bg's HTTP 403 to GitHub's runner on 16.11) or answers without the document's own content
@@ -15,9 +18,8 @@ unchecked (16.11.2026); the next Monday tries again. The panel's „Сверен
 fingerprints with  python tools/rules_watch.py --update  and commit tools/rules_sources.json.
 
 Not watched: EUR-Lex refuses programs (HTTP 202 with an empty body, a bot check) - EASA's Easy
-Access Rules for UAS stand in for Regulation 2019/947; the Държавен вестник issue pages never
-change (an amendment is a new issue: the CAA's consolidated text and lex.bg show it); uas.caa.bg
-is an app, not a text. Standard library only.
+Access Rules for UAS stand in for Regulation 2019/947; uas.caa.bg is an app, not a text.
+Standard library only.
 
   python tools/rules_watch.py                       check (exit 1 on a change or a dead link)
   python tools/rules_watch.py --update              store the current fingerprints
@@ -53,8 +55,21 @@ SOURCES = [
     ("crc2480", "page", "https://crc.bg/bg/statii/2480/prilojenie-2-ustroystva-s-malak-obseg-na-deystvie", "КРС - Приложение 2 (устройства с малък обсег)"),
     ("crcham", "pdf", "https://crc.bg/files/2025%20%D0%9F%D0%A0%D0%90%D0%92%D0%9D%D0%90/Pravila_radiolubiteli.pdf", "КРС - Правила за радиолюбителите (PDF)"),
     ("cept7003", "pdf", "https://docdb.cept.org/download/4980", "CEPT ERC/REC 70-03 (PDF)"),
-    ("lexzzt", "lex", "https://www.lex.bg/laws/ldoc/2134445060", "Закон за защитените територии - изменения (lex.bg)"),
 ]
+# The Protected Areas Act: lex.bg refused GitHub's runners every Monday from 16.11.2026 on, so its
+# amendments are watched at the source, the State Gazette (owner 08.12.2026). Every law of the
+# National Assembly and every decision of the Constitutional Court in the issues of the last DV_DAYS
+# days is read; one that names the Act is reported as a change. The newest issue comes from the
+# official section's RSS, older ones by their number (idObj) going back; an issue's date is read from
+# its first material. Anything that would leave days unread is NOT CHECKED, never a silent pass:
+# a newest issue without materials or without a date (the page format changed), or a walk that ends
+# before it reaches an issue older than the window.
+DV = "https://dv.parliament.bg/DVWeb/"
+DV_LABEL = "Държавен вестник - закони, които засягат Закона за защитените територии"
+DV_LAW = re.compile(r"закона? за защитените територии")
+DV_INST = ("народно събрание", "конституционен съд")   # the institutions whose materials are read in full
+DV_DAYS = 15         # the job runs weekly: 15 days also cover a Monday whose run failed
+DV_MAX_ISSUES = 80   # idObj numbers walked back at most: other objects sit between the issues (12 empty ones between ДВ 107 and 108, 2026)
 HEADERS = {"User-Agent": "bgr-drone-zones rules watch (https://martinovem.github.io/drone-zones-bg/)", "Accept-Language": "bg,en;q=0.8"}
 
 
@@ -128,6 +143,59 @@ def differences(kind, old, new):
     return out
 
 
+def why(status, hdr):
+    return ("HTTP %s" % status) if status else hdr.get("error", "no answer")
+
+
+def fetch_tries(url, label):
+    """fetch() asked again a minute later, 5 times in all, until a 200 with a body (or a dead link)."""
+    for attempt in range(TRIES):
+        status, body, hdr = fetch(url)
+        if (status == 200 and body) or status in (404, 410) or attempt == TRIES - 1:
+            return status, body, hdr
+        print("  %s - %s, asking again in a minute" % (label, why(status, hdr)), flush=True)
+        time.sleep(60)
+
+
+def dv_check(now=None):
+    """(changes, not-checked lines) for the Protected Areas Act from the State Gazette's recent issues."""
+    status, body, hdr = fetch_tries(DV + "rss_newspaper.jsp", DV_LABEL)
+    m = re.search(rb"materiali\.faces\?idObj=(\d+)", body or b"")
+    if status != 200 or not m:
+        return [], ["%s - %s" % (DV_LABEL, why(status, hdr) if status != 200 else "the RSS names no issue")]
+    newest, limit = int(m.group(1)), (now or time.time()) - DV_DAYS * 86400
+    changes = []
+    for obj in range(newest, newest - DV_MAX_ISSUES, -1):
+        status, body, hdr = fetch_tries(DV + "materiali.faces?idObj=%d" % obj, DV_LABEL)
+        if status != 200 or not body:
+            return changes, ["%s - issue page %d: %s" % (DV_LABEL, obj, why(status, hdr))]
+        rows = re.findall(r"<strong>(.*?)</strong><br>(.*?)<br>.*?showMaterialDV\.jsp\?idMat=(\d+)", body.decode("utf-8", "replace"), re.S)
+        if obj == newest and not rows:
+            return changes, ["%s - the newest issue (page %d) shows no materials: has the page format changed?" % (DV_LABEL, obj)]
+        issued = None
+        for inst, title, mat in rows:
+            inst = strip_html(inst)
+            read = any(i in inst.lower() for i in DV_INST)
+            if not read and issued is not None:
+                continue  # only the laws and court decisions are read; the first material of an issue only for its date
+            status, page, hdr = fetch_tries(DV + "showMaterialDV.jsp?idMat=" + mat, DV_LABEL)
+            if status != 200 or not page:
+                return changes, ["%s - material %s: %s" % (DV_LABEL, mat, why(status, hdr))]
+            text = strip_html(page.decode("utf-8", "replace"))
+            d = re.search(r"брой:\s*(\d+),\s*от дата\s*(\d{1,2})\.(\d{1,2})\.(\d{4})", text)
+            if issued is None and d:
+                issued = time.mktime((int(d.group(4)), int(d.group(3)), int(d.group(2)), 12, 0, 0, 0, 0, -1))
+            if read and DV_LAW.search(text.lower()):
+                changes.append("ДВ бр. %s / %s.%s.%s: %s - „%s“ names the Protected Areas Act: %sshowMaterialDV.jsp?idMat=%s"
+                               % (d.group(1) if d else "?", d.group(2) if d else "?", d.group(3) if d else "?", d.group(4) if d else "?",
+                                  inst, strip_html(title), DV, mat))
+        if rows and issued is None:
+            return changes, ["%s - no date found in issue page %d's materials: has the page format changed?" % (DV_LABEL, obj)]
+        if issued is not None and issued < limit:
+            return changes, []
+    return changes, ["%s - walked back %d issue numbers without reaching an issue older than %d days" % (DV_LABEL, DV_MAX_ISSUES, DV_DAYS)]
+
+
 def load_source(key, url, fixtures):
     if not fixtures:
         return fetch(url)
@@ -174,6 +242,12 @@ def main(argv):
         for d in differences(kind, stored[key], fp):
             changed.append("%s - %s: %s" % (label, d, url))
             changed_src.add(key)
+    if not fixtures and not update:  # the State Gazette has no fingerprint to store: it is read fresh each week
+        dv_changes, dv_unreached = dv_check()
+        changed += ["%s - %s" % (DV_LABEL, c) for c in dv_changes]
+        unreachable += dv_unreached
+        if dv_changes:
+            changed_src.add("dv")
     for u in unreachable:
         print("::error title=Rules source not checked::" + u)
     if update:
@@ -186,8 +260,9 @@ def main(argv):
         print("DEAD LINK: " + d)
     for u in unreachable:
         print("NOT CHECKED: " + u)
-    ok = len(SOURCES) - len(changed_src) - len(dead) - len(unreachable)
-    print("%d of %d sources unchanged, %d changed, %d dead links, %d not checked" % (ok, len(SOURCES), len(changed_src), len(dead), len(unreachable)))
+    total = len(SOURCES) + (0 if fixtures else 1)  # + the State Gazette check
+    ok = total - len(changed_src) - len(dead) - len(unreachable)
+    print("%d of %d sources unchanged, %d changed, %d dead links, %d not checked" % (ok, total, len(changed_src), len(dead), len(unreachable)))
     if changed or dead:
         print("Re-check the changed text(s); update tools/rules_panel.py (its texts need the owner's „да“) and its date only after that; then run --update and commit tools/rules_sources.json.")
     if unreachable:
