@@ -151,6 +151,9 @@ html,body{height:100%;margin:0}
 .wx2d #wxscale{color:#1c1c1e}
 .wx2d #wxscale .lbl{text-shadow:0 0 2px #fff,0 0 2px #fff}
 .wx2d #wxscale .bar{border-color:#1c1c1e;box-shadow:0 0 2px #fff}
+/* MapTiler's logo (its free plan asks for it on its maps), only while Топографска / Зимна / Пейзаж is on */
+#mtlogo{position:absolute;right:38px;bottom:12px;z-index:6;line-height:0}#mtlogo[hidden]{display:none}
+#mtlogo img{display:block;height:20px;width:auto}
 /* measure tool ("линийка"): draggable cyan pins + plain distance numbers */
 .rpin{cursor:grab;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .rpin:active{cursor:grabbing}
@@ -203,6 +206,7 @@ html,body{height:100%;margin:0}
 <div id="map"></div>
 <!--__CTRHAIR__-->
 <div id="wxscale"><span class="lbl"></span><span class="bar"></span></div>
+<a id="mtlogo" href="https://www.maptiler.com" target="_blank" rel="noopener" hidden><img alt="MapTiler" width="67" height="20"></a>
 <div id="wxgjlegend" hidden>
  <button id="wxgjday" type="button"><span>📅</span> <span id="wxgjdaylbl"></span> <span class="car">▾</span></button>
  <div class="wxgjrow">
@@ -487,7 +491,13 @@ map.addControl(new maplibregl.NavigationControl({visualizePitch: true}), 'bottom
   function place(){ if (!attribEl) attribEl = document.querySelector('.maplibregl-ctrl-attrib');
     var open = attribEl && (attribEl.open || attribEl.classList.contains('maplibregl-compact-show'));
     // when the credit is open, slide the scale left of it so they never overlap
-    el.style.right = open ? (Math.round(attribEl.getBoundingClientRect().width) + 16) + 'px' : '44px'; }
+    var r = open ? Math.round(attribEl.getBoundingClientRect().width) + 16 : 44;
+    // MapTiler's logo (only on its maps) sits right against the ⓘ credit, as one piece with it (owner 08.12.2026),
+    // and the scale moves left of the logo
+    var lg = document.getElementById('mtlogo');
+    if (lg && !lg.hidden){ var lr = open ? r - 4 : 38; lg.style.right = lr + 'px'; r = lr + 67 + 10; }
+    el.style.right = r + 'px'; }
+  window.wxScalePlace = place; // the basemap switch shows / hides the logo, then calls this
   function upd(){ var c = map.getContainer(), y = c.clientHeight/2, x = c.clientWidth/2;
     var mMax = hav(map.unproject([x, y]), map.unproject([x + MAXW, y])); // metres across MAXW px
     var d = nice(mMax); bar.style.width = Math.round(MAXW * d / mMax) + 'px'; lbl.textContent = fmt(d); place(); }
@@ -574,9 +584,9 @@ var BM = {
   osm:       {layers: ['osm'],          dark: false, name: 'OSM',       border: '#1a1a1a'}, // черна
   sat:       {layers: ['sat', 'lbl'],   dark: true,  i18n: 'bmSat',     border: '#ee2b2b'}, // червена
   dark:      {layers: ['dg'],           dark: true,  i18n: 'bmDark',    border: '#ee2b2b'}, // червена
-  topo:      {layers: ['mt_topo'],      dark: false, name: 'Topo',      border: '#2f6b3c'}, // тъмнозелена (мат)
-  winter:    {layers: ['mt_winter'],    dark: false, name: 'Winter',    border: '#2b6cb0'}, // синя (accent)
-  landscape: {layers: ['mt_landscape'], dark: false, name: 'Landscape', border: '#666a70'}  // сива
+  topo:      {layers: ['mt_topo'],      dark: false, name: 'Topo',      border: '#2f6b3c', mt: true}, // тъмнозелена (мат)
+  winter:    {layers: ['mt_winter'],    dark: false, name: 'Winter',    border: '#2b6cb0', mt: true}, // синя (accent)
+  landscape: {layers: ['mt_landscape'], dark: false, name: 'Landscape', border: '#666a70', mt: true}  // сива
 };
 var BM_ORDER = ['osm', 'sat', 'dark', 'topo', 'winter', 'landscape'];
 var BM_ALL = ['osm', 'sat', 'lbl', 'dg', 'mt_topo', 'mt_winter', 'mt_landscape'];
@@ -586,6 +596,10 @@ window.wxApplyBasemap = function(id){
   wxBasemap = id; try{ ST.set('basemap', id); }catch(e){}
   window.wxDark = !!BM[id].dark; // basemap brightness -> wind palette contrast (read live by windDark)
   document.documentElement.classList.toggle('wx2d', !BM[id].dark); // .wx2d = LIGHT basemap: dark crosshair/scale/ruler
+  // MapTiler's logo only on its maps (owner 08.12.2026); the picture is fetched the first time it is needed
+  var lg = document.getElementById('mtlogo');
+  if (lg){ lg.hidden = !BM[id].mt; var li = lg.querySelector('img'); if (BM[id].mt && !li.getAttribute('src')) li.src = 'https://api.maptiler.com/resources/logo.svg';
+    if (window.wxScalePlace) window.wxScalePlace(); }
   var p = document.getElementById('bmpanel');
   if (p) Array.prototype.forEach.call(p.querySelectorAll('.bmopt'), function(b){ b.classList.toggle('on', b.getAttribute('data-bm') === id); });
   // the layer ops need the style loaded; if it is mid-load (e.g. just after a 3D terrain
