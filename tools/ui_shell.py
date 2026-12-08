@@ -26,6 +26,7 @@ SHELL_CSS = r"""
  --fg:#1c1c1e; --muted:#777; --border:rgba(0,0,0,.12);
  --accent:#2b6cb0; --accent-fg:#fff; --shadow:0 2px 12px rgba(0,0,0,.18);
  --hover:#f2f2f2; --sug-hover:#eef3f9;
+ --mtlogo-bg:#59606b; /* MapTiler's logo has white letters: a small dark backing on the light theme */
 }
 /* floating left column: menu button, panel, loupe, weather chip, planes */
 #leftui{position:absolute;top:10px;left:10px;z-index:1100;display:flex;flex-direction:column;
@@ -153,6 +154,10 @@ SHELL_CSS = r"""
 #sug li.off{cursor:default}#sug li.off:hover{background:none}
 #sug .nm{font-weight:600}
 #sug .ctx{color:var(--muted);font-size:12px}
+#sug li.mtc{display:flex;align-items:center;flex-wrap:wrap;gap:2px 7px;margin-top:2px;padding:6px 9px 3px;
+ border-top:1px solid var(--border);border-radius:0;font-size:10.5px;line-height:1.3;color:var(--muted)}
+#sug li.mtc a{color:inherit}
+#sug li.mtc img{display:block;height:15px;width:auto;padding:1px 4px;border-radius:4px;background:var(--mtlogo-bg)}
 #sug[hidden]{display:none}
 .pln-hint{font-size:11px;color:var(--muted)}
 /* GPS-interference legend: a compact box centred at the BOTTOM, shown only while the
@@ -266,6 +271,7 @@ SHELL_CSS = r"""
  --fg:#e8e8ea; --muted:#9aa1ab; --border:rgba(255,255,255,.15);
  --accent:#4a90d9; --accent-fg:#fff; --shadow:0 2px 14px rgba(0,0,0,.55);
  --hover:rgba(255,255,255,.08); --sug-hover:rgba(74,144,217,.22);
+ --mtlogo-bg:transparent;
 }
 :root[data-theme="dark"] #wxframe,
 :root[data-theme="dark"] #wxlegend,

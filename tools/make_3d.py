@@ -661,9 +661,23 @@ wxLoadZones();
 applyLang(LANG);
 
 // --- place search (Photon / OpenStreetMap, free autocomplete) + locate ---
-var QI = document.getElementById('q'), SUG = document.getElementById('sug'), stmr = null, sres = [], sidx = -1;
+// Photon first; when it fails (no answer in 3 s, a network error, not 200) MapTiler's geocoding with the site's
+// key (owner 08.12.2026, after Photon's outages of 12.11 and 08.12). One failure sends only that request to
+// MapTiler; two in a row send everything to MapTiler for 10 minutes, then Photon is tried again. Shared with the
+// meteo chip's place name (weather_widget.py); each visitor's browser keeps its own count.
+var GEO = {fails: 0, until: 0}, MTGEO = 'https://api.maptiler.com/geocoding/';
+function geoPhoton(){ return Date.now() >= GEO.until; }
+function geoFail(){ if (++GEO.fails >= 2){ GEO.fails = 0; GEO.until = Date.now() + 600000; } }
+function geoOk(){ GEO.fails = 0; }
+function geoGet(url, ms){ var ac = new AbortController(), t = setTimeout(function(){ ac.abort(); }, ms);
+  return fetch(url, {signal: ac.signal}).then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(d){ clearTimeout(t); return d; }, function(e){ clearTimeout(t); throw e; }); }
+// a MapTiler find in Photon's shape (name, city, state, country), so the list and the pick stay as they are
+function mtFeat(f){ var x = {}; (f.context || []).forEach(function(c){ var k = (c.id || '').split('.')[0]; if (!x[k]) x[k] = c.text; });
+  return {type: 'Feature', geometry: {type: 'Point', coordinates: f.center}, properties: {name: f.text, city: x.place || x.municipality || x.locality || x.county, state: x.region, country: x.country}}; }
+var QI = document.getElementById('q'), SUG = document.getElementById('sug'), stmr = null, sres = [], sidx = -1, sReq = 0, sMT = false;
 function sctx(p){ var a = []; if (p.city && p.city !== p.name) a.push(p.city); if (p.state) a.push(p.state); if (p.country) a.push(p.country); return a.join(', '); }
-function hideSug(){ SUG.hidden = true; SUG.innerHTML = ''; sres = []; sidx = -1; }
+function hideSug(){ SUG.hidden = true; SUG.innerHTML = ''; sres = []; sidx = -1; sMT = false; sReq++; } // sReq++: an answer still on its way is dropped
 // typed coordinates (owner 19.10, ROADMAP 8): decimal degrees „42.69, 23.32“ (also with a decimal comma
 // „42,69 23,32“), degrees + decimal minutes „42°41.4'N 23°19.2'E“ or + seconds „42°41'24"N 23°19'12"E“, the
 // hemisphere letters before or after the numbers (N S E W, С Ю И З). Latitude first; the letters, when given,
@@ -697,15 +711,24 @@ function coordRow(c){ var mb = map.getMaxBounds(), out = !!(mb && !mb.contains([
 function renderSug(){ if (!sres.length){ hideSug(); return; } sidx = -1;
   SUG.innerHTML = sres.map(function(f, i){ var p = f.properties;
     if (p._coord) return '<li data-i="' + i + '"' + (p._out ? ' class="off"' : '') + '><span class="nm">📍 ' + esc(p.name) + '</span>' + (p._out ? ' <span class="ctx">— ' + esc(T[LANG].coordOut) + '</span>' : '') + '</li>';
-    return '<li data-i="' + i + '"><span class="nm">' + esc(p.name || '') + '</span> <span class="ctx">' + esc(sctx(p)) + '</span></li>'; }).join('');
+    return '<li data-i="' + i + '"><span class="nm">' + esc(p.name || '') + '</span> <span class="ctx">' + esc(sctx(p)) + '</span></li>'; }).join('') +
+    // MapTiler's finds carry its logo and credit (its free plan), in a quiet last row
+    (sMT && !sres[0].properties._coord ? '<li class="off mtc"><a href="https://www.maptiler.com" target="_blank" rel="noopener"><img src="https://api.maptiler.com/resources/logo.svg" alt="MapTiler" width="54" height="16"></a><span>' + MT_ATTR + '</span></li>' : '');
   SUG.hidden = false;
-  Array.prototype.forEach.call(SUG.children, function(li){ li.onclick = function(){ pick(+li.getAttribute('data-i')); }; }); }
-function doSearch(v){ var lg = (LANG === 'en' ? '&lang=en' : '');
-  fetch('https://photon.komoot.io/api/?q=' + encodeURIComponent(v) + '&limit=6' + lg + '&bbox=22.3,41.2,28.7,44.2')
-    .then(function(r){ return r.json(); }).then(function(d){ sres = (d && d.features) || []; renderSug(); }).catch(function(){ hideSug(); }); }
-QI.addEventListener('input', function(){ clearTimeout(stmr); var v = QI.value.trim(); if (v.length < 2){ hideSug(); return; }
+  Array.prototype.forEach.call(SUG.children, function(li){ if (li.hasAttribute('data-i')) li.onclick = function(){ pick(+li.getAttribute('data-i')); }; }); }
+function doSearch(v){ var my = ++sReq, en = LANG === 'en';
+  function show(fs, mt){ if (my !== sReq) return; sres = fs; sMT = mt; renderSug(); }
+  function viaMT(){ if (my !== sReq) return; if (v.length < 3){ hideSug(); return; }
+    geoGet(MTGEO + encodeURIComponent(v) + '.json?key=' + MTKEY + '&language=' + (en ? 'en' : 'bg') + '&limit=6&autocomplete=true&bbox=22.3,41.2,28.7,44.2' +
+           '&types=poi,place,locality,municipality,county,region,neighbourhood,road,address', 6000) // without poi a peak is missing (Мусала -> 4 streets)
+      .then(function(d){ show(((d && d.features) || []).filter(function(f){ return f.center && f.text; }).map(mtFeat), true); },
+            function(){ if (my === sReq) hideSug(); }); }
+  if (!geoPhoton()){ viaMT(); return; }
+  geoGet('https://photon.komoot.io/api/?q=' + encodeURIComponent(v) + '&limit=6' + (en ? '&lang=en' : '') + '&bbox=22.3,41.2,28.7,44.2', 3000)
+    .then(function(d){ geoOk(); show((d && d.features) || [], false); }, function(){ geoFail(); viaMT(); }); }
+QI.addEventListener('input', function(){ clearTimeout(stmr); sReq++; var v = QI.value.trim(); if (v.length < 2){ hideSug(); return; }
   var c = parseCoords(v); if (c){ sres = [coordRow(c)]; renderSug(); return; } // typed coordinates: no place search
-  stmr = setTimeout(function(){ doSearch(v); }, 250); });
+  stmr = setTimeout(function(){ doSearch(v); }, geoPhoton() ? 250 : 400); }); // on MapTiler: from 3 letters, after a longer pause
 QI.addEventListener('keydown', function(e){
   if (e.key === 'Escape'){ hideSug(); if (window.collapseLoupe) window.collapseLoupe(); QI.blur(); return; } // ESC closes the whole search (owner 21.10); the text stays for a later Enter
   // Enter with text still in the box but no list (after a pick, or the pin was removed): as if typed

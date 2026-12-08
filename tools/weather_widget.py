@@ -7,7 +7,7 @@ at 10/80/120 m, gusts, direction arrows, precipitation, snow, CAPE and the
 freezing level. Hours with strong wind/gusts (and CAPE bands) are highlighted so
 no-fly hours are obvious; hours in the night of the EU drone rules (after
 evening civil twilight) are marked, computed in the browser. Data: Open-Meteo (keyless, CORS-open, verified);
-place name: Photon reverse geocoding (same keyless service the search uses).
+place name: Photon reverse geocoding (same keyless service the search uses), MapTiler when Photon fails.
 
 make_3d.py inserts the three strings below at marker comments in
 their templates. The JS only relies on `map.getCenter()` + `map.on('moveend')`,
@@ -252,7 +252,7 @@ var WXT = {
 // caution / danger thresholds for wind + gusts, m/s (visual aid for small drones)
 var WX_WARN = 8, WX_DANGER = 12;
 var WX_BBOX = {w:22.3, s:41.2, e:28.7, n:44.2}; // fetch only inside Bulgaria (search bbox)
-var wxData = null, wxDay = 0, wxCell = '', wxAt = 0, wxNames = {}, wxTimer = null, wxOpen = false, wxRetry = null, wxRetryMs = 7000, wxErr = null;
+var wxData = null, wxDay = 0, wxCell = '', wxAt = 0, wxNames = {}, wxNamesMt = {}, wxTimer = null, wxOpen = false, wxRetry = null, wxRetryMs = 7000, wxErr = null;
 // place names persist across page loads (they never change), so the chip fills
 // instantly on a 2D<->3D switch instead of waiting on Photon again
 try{ wxNames = JSON.parse(localStorage.getItem('wxnm2')) || {}; }catch(e){} // '2': names per ~1 km square since 22.10 (were ~5 km)
@@ -345,7 +345,7 @@ function wxShortName(nm){ return /^-?\d+(\.\d+)?, -?\d+(\.\d+)?$/.test(nm) ? nm 
 function wxChipHTML(){
   var t = WXT[wxLang()];
   if (!wxData || !wxData.current || wxErr){ // no usable current weather -> show just the place name
-    var nm0 = wxShortName(wxNames[wxCellOf(map.getCenter()) + '|' + wxLang()] || '');
+    var nm0 = wxShortName(wxNameHere());
     wxChip.innerHTML = nm0 ? '<span class="wxnm">' + wxEsc(nm0) + '</span>' : '…';
     wxChip.title = t.title; return; }
   var c = wxData.current;
@@ -359,8 +359,7 @@ function wxChipHTML(){
     if (widx >= 0 && sk && widx < sk.length){ ws = sk[widx]; wd = dk[widx];
       hsfx = (wh === 120 ? ' (120m)' : '') + (whr > 0 ? ' +' + whr + (wxLang() === 'en' ? 'h' : 'ч') : ''); }
   }
-  var nm = wxNames[wxCellOf(map.getCenter()) + '|' + wxLang()] || '';
-  nm = wxShortName(nm); // short form in the chip; the panel shows the full name
+  var nm = wxShortName(wxNameHere()); // short form in the chip; the panel shows the full name
   wxChip.innerHTML = (nm ? '<span class="wxnm">' + wxEsc(nm) + '</span> ' : '') +
     wxIco(c.weather_code, c.is_day) + ' ' + Math.round(c.temperature_2m) + '° · ' +
     wxV(ws) + ' ' + t.ms + hsfx + wxArrow(wd);
@@ -490,20 +489,37 @@ function wxRender(){
   document.getElementById('wxright').onclick = function(){ sc.scrollBy({left:220, behavior:'smooth'}); };
   wxPlaceName();
 }
+// Photon first, MapTiler when Photon fails (the search's rule and count, make_3d.py geoGet / geoFail, owner
+// 08.12.2026). MapTiler's names stay in this page only (wxNamesMt): its terms allow a temporary cache for one
+// visitor; Photon's names are kept as before. An answer for a square the map has left is not shown.
+var wxNameBusy = '';
+function wxNameHere(){ var k = wxCellOf(map.getCenter()) + '|' + wxLang(); return wxNames[k] || wxNamesMt[k] || ''; }
 function wxPlaceName(){
-  var l = wxLang(), c = map.getCenter(), key = wxCellOf(c) + '|' + l;
-  if (wxNames[key]){ wxPlaceEl.textContent = wxNames[key]; wxChipHTML(); return; }
+  var l = wxLang(), c = map.getCenter(), key = wxCellOf(c) + '|' + l, xy = c.lat.toFixed(2) + ', ' + c.lng.toFixed(2);
+  var known = wxNames[key] || wxNamesMt[key];
+  if (known){ wxPlaceEl.textContent = known; wxChipHTML(); return; }
   wxPlaceEl.textContent = '…';
-  fetch('https://photon.komoot.io/reverse?lat=' + c.lat.toFixed(4) + '&lon=' + c.lng.toFixed(4) + '&lang=' + (l === 'en' ? 'en' : 'default'))
-    .then(function(r){ return r.json(); })
-    .then(function(d){
+  if (wxNameBusy === key) return; // this square is already being asked (the card's redraws call here too)
+  wxNameBusy = key;
+  function put(out){ if (wxNameBusy === key) wxNameBusy = '';
+    if (wxCellOf(map.getCenter()) + '|' + wxLang() !== key) return; wxPlaceEl.textContent = out; wxChipHTML(); }
+  function viaMT(){
+    geoGet(MTGEO + c.lng.toFixed(4) + ',' + c.lat.toFixed(4) + '.json?key=' + MTKEY + '&language=' + (l === 'en' ? 'en' : 'bg') +
+           '&limit=1&types=place,locality,municipality,county,region', 6000)
+      .then(function(d){ var f = d && d.features && d.features[0]; if (!f || !f.text) throw new Error('no place');
+        var p = mtFeat(f).properties, out = p.name + (p.state && p.state !== p.name ? ', ' + p.state : '');
+        wxNamesMt[key] = out; put(out); })
+      .catch(function(){ put(xy); }); }
+  if (!geoPhoton()){ viaMT(); return; }
+  geoGet('https://photon.komoot.io/reverse?lat=' + c.lat.toFixed(4) + '&lon=' + c.lng.toFixed(4) + '&lang=' + (l === 'en' ? 'en' : 'default'), 3000)
+    .then(function(d){ geoOk();
       var p = (d.features && d.features[0] && d.features[0].properties) || {};
       var nm = (p.osm_value === 'city' || p.osm_value === 'town' || p.osm_value === 'village' || p.osm_value === 'hamlet') ? p.name : '';
-      var out = nm || p.city || p.county || p.state || p.name || (c.lat.toFixed(2) + ', ' + c.lng.toFixed(2));
+      var out = nm || p.city || p.county || p.state || p.name || xy;
       if (p.state && out !== p.state) out += ', ' + p.state;
       wxNames[key] = out; try{ localStorage.setItem('wxnm2', JSON.stringify(wxNames)); }catch(e){}
-      wxPlaceEl.textContent = out; wxChipHTML();
-    }).catch(function(){ wxPlaceEl.textContent = c.lat.toFixed(2) + ', ' + c.lng.toFixed(2); });
+      put(out);
+    }, function(){ geoFail(); viaMT(); });
 }
 // Open-Meteo unavailable: tell a rate-LIMIT (429 / "...limit exceeded") apart from a
 // service outage, and for the DAILY limit show when it resets (00:00 UTC) in local time.
