@@ -156,7 +156,7 @@
 | Дрон зони | [ГД ГВА](https://uas.caa.bg) (GeoServer GeoJSON) | Публична информация; атрибуция |
 | Основни карти | [OpenStreetMap](https://www.openstreetmap.org), [Esri](https://www.esri.com), [MapTiler](https://www.maptiler.com) | OSM — ODbL 1.0 · Esri — условия на Esri (атрибуция) · MapTiler — условия на MapTiler Cloud |
 | Релеф / 3D сгради | [Mapzen/AWS Terrain](https://registry.opendata.aws/terrain-tiles/), [OpenMapTiles](https://openmaptiles.org)/[OSM](https://www.openstreetmap.org) ([OpenFreeMap](https://openfreemap.org)) | Терен — сборни открити DEM (public domain / CC-BY / OGL) · Сгради — OpenStreetMap (ODbL 1.0) през OpenMapTiles (CC-BY 4.0) / OpenFreeMap (MIT) |
-| Търсене | [Photon](https://photon.komoot.io) (върху [OSM](https://www.openstreetmap.org)) | ODbL |
+| Търсене | [Photon](https://photon.komoot.io) (върху [OSM](https://www.openstreetmap.org)); когато Photon не отговаря — [MapTiler](https://www.maptiler.com) | ODbL · MapTiler — условия на MapTiler Cloud |
 | Самолети (ADS-B) | [adsb.fi](https://adsb.fi) / [adsb.lol](https://adsb.lol) | ODbL — през кеширащ релей на проекта |
 | Ниска авиация | [Open Glider Network](https://www.glidernet.org) | ODbL |
 | GPS смущения | собствена обработка върху [adsb.fi](https://adsb.fi) / [adsb.lol](https://adsb.lol) | наша калкулация; данните — ODbL |
