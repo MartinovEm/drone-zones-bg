@@ -6,8 +6,9 @@
 # and Open-Meteo), so a blip of a few minutes does not alarm, only a real outage. If a source is unreachable, errors, blocks us (403/429), or
 # has changed shape so our code would break, that step fails -> the whole run goes red
 # -> GitHub e-mails the repository owner about the failed run automatically.
-# A layer with TWO sources (OGN: live.glidernet.org + the relay's /ogn backup) alarms only
-# when BOTH fail; one of them down is a ::warning on the run page, no e-mail (owner 22.10).
+# A layer with TWO sources (OGN: live.glidernet.org + the relay's /ogn backup; the place search:
+# Photon + MapTiler, 08.12.2026) alarms only when BOTH fail; one of them down is a ::warning on
+# the run page, no e-mail (owner 22.10).
 #
 # It does NOT alarm on "nothing to show" (an empty sky, no gliders at a quiet hour):
 # those are legitimate. Checks run from GitHub's runner IP, so this catches a source
@@ -155,13 +156,35 @@ jobs:
           [ "$code" = "200" ] || { echo "RainViewer index did not answer 200"; exit 1; }
           python3 -c 'import json; d=json.load(open("body.json")); f=d.get("radar",{}).get("past",[]); assert f, "no radar.past frames"; print(len(f), "radar frame(s); host", d.get("host"))'
 
-      - name: Photon (place search + reverse geocode)
+      - name: Place search (Photon, backup = MapTiler; search + reverse geocode)
         if: ${{ !cancelled() }}
         run: |
+          # Two sources for one service: the page asks Photon and, when Photon fails, MapTiler's geocoding with the
+          # site's key (owner 08.12.2026, after Photon's outages of 12.11 and 08.12). Only BOTH down is an alarm;
+          # Photon down alone is a ::warning, no e-mail, as for the fires and OGN. MapTiler is asked only when
+          # Photon has failed. Its key is read from the live page (the one visitors use); the key answers only our
+          # site's address, so the request carries it.
+          photon=ok
           code=$(curl -sS --retry 4 --retry-delay 60 --retry-all-errors -m 30 -o body.json -w '%{http_code}' "https://photon.komoot.io/api/?q=Sofia&limit=1") || code=000
-          echo "HTTP $code"
-          [ "$code" = "200" ] || { echo "Photon did not answer 200"; exit 1; }
-          python3 -c 'import json; d=json.load(open("body.json")); assert d.get("type")=="FeatureCollection" and isinstance(d.get("features"),list) and d["features"], "no search results"; print("search returned", len(d["features"]), "feature(s)")'
+          echo "Photon: HTTP $code"
+          if [ "$code" != "200" ]; then photon="HTTP $code"
+          elif ! python3 -c 'import json; d=json.load(open("body.json")); assert d.get("type")=="FeatureCollection" and isinstance(d.get("features"),list) and d["features"]; print("Photon: search returned", len(d["features"]), "feature(s)")'; then photon="no search results / not the expected JSON"; fi
+          if [ "$photon" = ok ]; then echo "Place search ok - Photon answers"; exit 0; fi
+          key=$(curl -sS --retry 4 --retry-delay 60 --retry-all-errors -m 30 "https://martinovem.github.io/drone-zones-bg/index.html" | grep -o "MTKEY = '[A-Za-z0-9]*'" | head -n 1 | cut -d"'" -f2) || key=""
+          mt=ok
+          if [ -z "$key" ]; then mt="the live page's MapTiler key not found"
+          else
+            code=$(curl -sS --retry 4 --retry-delay 60 --retry-all-errors -m 30 -o mt.json -w '%{http_code}' -H "Origin: https://martinovem.github.io" -H "Referer: https://martinovem.github.io/drone-zones-bg/" "https://api.maptiler.com/geocoding/Sofia.json?key=$key&limit=1&types=place,municipality") || code=000
+            echo "MapTiler: HTTP $code"
+            if [ "$code" != "200" ]; then mt="HTTP $code"
+            elif ! python3 -c 'import json; d=json.load(open("mt.json", encoding="utf-8")); f=d.get("features"); assert isinstance(f,list) and f and f[0].get("center") and f[0].get("text"); print("MapTiler: search returned", f[0]["text"])'; then mt="no search results / not the expected JSON"; fi
+          fi
+          if [ "$mt" != ok ]; then
+            echo "BOTH place-search sources are down, the map's search and the meteo chip's place name do not work - Photon: $photon; MapTiler: $mt"
+            exit 1
+          fi
+          echo "::warning title=Photon down::$photon - the map's search uses MapTiler"
+          echo "Place search ok - Photon: $photon; MapTiler answers"
 
       - name: OGN low traffic (live.glidernet.org, backup = relay /ogn)
         if: ${{ !cancelled() }}
