@@ -10,6 +10,9 @@ Usage: python tools/make_obstacles.py [out_dir] [--pbf FILE] [--cache DIR]
 Run daily by .github/workflows/obstacles.yml (owner 17.10: checked every day, published only on
 a real change): only the files whose content changed are rewritten, and index.json's "changed"
 date moves only then. If a source fails, nothing is written and the map keeps the previous files.
+A download that fails on GitHub ends the run without an alarm while the last run that really rebuilt
+the obstacles is at most STALE_DAYS days old; after that the run fails and GitHub e-mails (owner
+27.12.2026: Geofabrik refused the runner on 18, 23, 25 and 26.12, an e-mail each morning).
 
 Sources
 - OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0), Geofabrik's daily extract of Bulgaria:
@@ -33,7 +36,7 @@ a typical height, 0 = none. A portal drawn in OSM as a way (from leg to leg alon
 the way's middle and carries its span (dm) and the beam's direction (degrees counter-clockwise from
 east, 0-179). Trailing empty fields are left out. The kinds are listed in index.json.
 """
-import datetime, gzip, io, json, math, os, re, shutil, sys, tempfile, time, urllib.request
+import datetime, gzip, io, json, math, os, re, shutil, socket, sys, tempfile, time, urllib.parse, urllib.request
 import osmium
 from obstacle_heights import (TOWERS, POLES, POLE_UNKNOWN, PORTALS, LIFT_PYLON, WIND, WIND_FARMS,
                               WIRE_MIN, WIRE_SRC, WIRE_URL, RAIL_WIRE)
@@ -42,6 +45,9 @@ PBF_URL = "https://download.geofabrik.de/europe/bulgaria-latest.osm.pbf"
 ESO_URL = "https://webapps.eso.bg/joining/public/map/api/get-lines.php"
 HDRS = {"User-Agent": "bgr-drone-zones obstacles build (https://github.com/MartinovEm/drone-zones-bg)"}
 LIC = "ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/) · © OpenStreetMap contributors"
+STALE_DAYS = 3   # a failed download is an alarm only when the last good run is older than this (owner 27.12.2026)
+# the daily workflow, and its step that runs only after a real rebuild: a run in which that step succeeded is a good run
+WORKFLOW, FRESH_STEP = "obstacles.yml", "Commit if changed"
 CELL, X0, Y0, SCALE = 0.5, 22.0, 41.0, 100000
 # m: an ESO piece must lie farther than ESO_GAP from every OSM power line and be at least ESO_MIN long
 # (shorter or closer ones were ESO's drawing differing from OSM's, not missing lines: owner 17.10, after
@@ -71,9 +77,36 @@ KX, KY = 111320.0 * math.cos(LAT0), 110540.0   # metres per degree around Bulgar
 
 # ---- small helpers -------------------------------------------------------------------------
 
+class DownloadFailed(Exception):
+    """A source could not be downloaded, after the retries."""
+
+
+def addresses(url):
+    """What each address of url's host answers to a plain connect, e.g. '95.217.63.98: [Errno 111]
+    Connection refused; 2a01:4f9:2a:2515::2: [Errno 101] Network is unreachable'. urlopen reports only
+    the LAST address it tried - on GitHub's runners the IPv6 one, „Network is unreachable“ - and so
+    hid why the IPv4 addresses failed (the runs of 18, 23, 25 and 26.12.2026)."""
+    u = urllib.parse.urlsplit(url)
+    try:
+        infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except OSError as e:
+        return "no address: %s" % e
+    out = []
+    for fam, typ, proto, _, sa in infos:
+        try:
+            with socket.socket(fam, typ, proto) as s:
+                s.settimeout(5)
+                s.connect(sa)
+            out.append("%s connects" % sa[0])
+        except OSError as e:
+            out.append("%s: %s" % (sa[0], e))
+    return "; ".join(out)
+
+
 def http(url, path):
     """Download url to path; four retries a minute apart, so a network blip of a few minutes on the
-    runner does not fail the run (owner 15.11, after a one-off „Network is unreachable“ to Geofabrik)."""
+    runner does not fail the run (owner 15.11, after a one-off „Network is unreachable“ to Geofabrik).
+    Every failed try also logs what each address of the host answers."""
     for attempt in range(5):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=HDRS), timeout=600) as r, \
@@ -81,10 +114,59 @@ def http(url, path):
                 shutil.copyfileobj(r, f, 1 << 20)
             return
         except Exception as e:
+            why = "%s [%s]" % (e, addresses(url))
             if attempt == 4:
-                raise SystemExit("download failed (%s): %s" % (url, e))
-            print("  retry (%s): %s" % (url, e), flush=True)
+                raise DownloadFailed("download failed (%s): %s" % (url, why))
+            print("  retry (%s): %s" % (url, why), flush=True)
             time.sleep(60)
+
+
+def github(path):
+    req = urllib.request.Request("https://api.github.com" + path, headers={
+        "Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": HDRS["User-Agent"]})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def last_good_run():
+    """The UTC date of the daily workflow's newest earlier run that really rebuilt the obstacles (its
+    FRESH_STEP succeeded; a run with a failed download skips that step), or None among the last 15."""
+    repo, me = os.environ["GITHUB_REPOSITORY"], os.environ.get("GITHUB_RUN_ID")
+    runs = github("/repos/%s/actions/workflows/%s/runs?per_page=15&status=completed" % (repo, WORKFLOW))
+    for run in runs["workflow_runs"]:   # newest first
+        if str(run["id"]) == me:
+            continue
+        jobs = github("/repos/%s/actions/runs/%d/jobs" % (repo, run["id"]))["jobs"]
+        if any(s["name"] == FRESH_STEP and s["conclusion"] == "success" for j in jobs for s in j.get("steps") or []):
+            return datetime.date.fromisoformat(run["created_at"][:10])
+    return None
+
+
+def source_failed(msg):
+    """The exit code after a failed download. Run by hand: 1, as before. On GitHub: 0 with a warning
+    while the last good run is at most STALE_DAYS days old (the map keeps those obstacles), else 1 -
+    GitHub e-mails. A date that cannot be read is an alarm too, never a silent pass."""
+    print(msg, file=sys.stderr, flush=True)
+    if not (os.environ.get("GITHUB_REPOSITORY") and os.environ.get("GH_TOKEN")):
+        return 1
+    try:
+        last = last_good_run()
+    except Exception as e:
+        print("::error::The obstacles were not rebuilt and the date of the last good run could not be read (%s). %s"
+              % (e, msg), flush=True)
+        return 1
+    if last is None:
+        print("::error::The obstacles were not rebuilt and none of the last 15 runs was a good one. %s" % msg, flush=True)
+        return 1
+    days = (datetime.datetime.now(datetime.timezone.utc).date() - last).days
+    if days > STALE_DAYS:
+        print("::error::The obstacles were last rebuilt on %s, %d days ago (more than %d). %s"
+              % (last, days, STALE_DAYS, msg), flush=True)
+        return 1
+    print("::warning::Not rebuilt today; the map keeps the obstacles of %s (%d day%s ago, an alarm after more than %d). %s"
+          % (last, days, "" if days == 1 else "s", STALE_DAYS, msg), flush=True)
+    return 0
 
 
 def num(s):
@@ -559,20 +641,26 @@ def main():
     tmp = None
     if cache:
         os.makedirs(cache, exist_ok=True)
-    if not pbf:
-        if cache:
-            pbf = os.path.join(cache, "bulgaria-latest.osm.pbf")
-            if not os.path.exists(pbf):
-                http(PBF_URL, pbf)
-        else:
-            tmp = tempfile.mkdtemp()
-            pbf = os.path.join(tmp, "bulgaria-latest.osm.pbf")
-            http(PBF_URL, pbf)
     try:
+        if not pbf:
+            if cache:
+                pbf = os.path.join(cache, "bulgaria-latest.osm.pbf")
+                if not os.path.exists(pbf):
+                    http(PBF_URL, pbf)
+            else:
+                tmp = tempfile.mkdtemp()
+                pbf = os.path.join(tmp, "bulgaria-latest.osm.pbf")
+                http(PBF_URL, pbf)
         build(pbf, cache, out_dir)
+    except DownloadFailed as e:
+        sys.exit(source_failed(str(e)))
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:   # only a run that really rebuilt the obstacles gets here: the workflow's FRESH_STEP waits for this
+        with open(out, "a", encoding="utf-8") as f:
+            f.write("fresh=true\n")
 
 
 def build(pbf, cache, out_dir):

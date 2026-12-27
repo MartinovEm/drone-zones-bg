@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  actions: read   # after a failed download make_obstacles.py reads the dates of this workflow's earlier runs
 
 jobs:
   update:
@@ -17,9 +18,18 @@ jobs:
           python-version: "3.12"
       - name: Install pyosmium
         run: pip install "osmium==4.3.1"
+      # A failed download (Geofabrik or ESO) ends this step green with a warning while the last good
+      # run is at most 3 days old (STALE_DAYS in make_obstacles.py); older, or a date that cannot be
+      # read: the step fails and GitHub e-mails. Any other error fails at once, as before.
       - name: Build the obstacles (a source failure writes nothing)
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python tools/make_obstacles.py
+      # Runs only after a real rebuild. make_obstacles.py finds the last good run by THIS step's name
+      # (FRESH_STEP) - rename both together.
       - name: Commit if changed
+        if: steps.build.outputs.fresh == 'true'
         run: |
           git config user.name "obstacles-updater"
           git config user.email "actions@users.noreply.github.com"
