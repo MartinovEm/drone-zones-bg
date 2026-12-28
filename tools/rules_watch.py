@@ -3,7 +3,8 @@
 
 Every watched source is fetched once and its fingerprint compared with tools/rules_sources.json:
 a PDF by its bytes, a page by its main text and the PDF documents it links to (the pages carry
-per-request codes, so a whole-page hash would always differ). The Protected Areas Act is watched in
+per-request codes, so a whole-page hash would always differ; EASA's „Was this helpful?“ vote
+counts are left out, see FEEDBACK). The Protected Areas Act is watched in
 the State Gazette instead (lex.bg refuses GitHub's runners): every law of the National Assembly and
 every Constitutional Court decision in the issues of the last 15 days that names the Act is reported
 as a change; a walk that cannot cover those days is NOT CHECKED (see dv_check).
@@ -94,6 +95,12 @@ def strip_html(s):
     return re.sub(r"\s+", " ", html.unescape(s)).strip()
 
 
+# EASA's FAQ pages end with a feedback line that is not part of the answer: „Was this helpful? Yes No“ until
+# December 2026, since then the vote counts, „Was this helpful? (232) (17)“. The counts move with every vote
+# (28.12.2026: six „changed“ sources and an e-mail, no rule changed), so the line is left out in both forms.
+FEEDBACK = re.compile(r"\s*Was this helpful\?(?:\s*(?:Yes|No|\(\d+\)))*")
+
+
 def main_region(s):
     """The page's own content: its <article>, else its <main> (both sites' menus, footers and scripts left out); None if it has neither."""
     for tag in ("article", "main"):
@@ -115,7 +122,7 @@ def fingerprint(kind, body):
         hist = [re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", x))).strip() for x in items]
         return {"amendments": hist} if hist else None
     region = main_region(body.decode("utf-8", "replace"))
-    text = strip_html(region) if region is not None else ""
+    text = FEEDBACK.sub("", strip_html(region)).strip() if region is not None else ""
     if not text:
         return None
     pdfs = sorted(set(html.unescape(h) for h in re.findall(r'(?i)href="([^"]+\.pdf[^"]*)"', region)))
